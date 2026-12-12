@@ -186,6 +186,9 @@ pub struct ClientSession {
     pin: Option<String>,
     cache: Option<OfflineCache>,
     last_status: Option<CacheStatus>,
+    /// Opt-in safe-interpreter backend (`--enable-apps`); `None` means
+    /// apps render as `(not executed)` placeholders and nothing runs.
+    apps: Option<nexus_webvm::InterpreterBackend>,
     pub history: History,
 }
 
@@ -197,6 +200,7 @@ impl ClientSession {
             pin: None,
             cache: None,
             last_status: None,
+            apps: None,
             history: History::new(),
         }
     }
@@ -225,6 +229,36 @@ impl ClientSession {
     /// The pinned site id, if this session verifies fetches.
     pub fn pin(&self) -> Option<&str> {
         self.pin.as_deref()
+    }
+
+    /// Opt in to executing page apps with the safe interpreter
+    /// (`Policy::local_apps`, default `Limits`): storage + notify only,
+    /// no network/audio/sensors, no WASM/JS. Off by default — without
+    /// this, [`ClientSession::render_current`] never executes anything.
+    /// The backend (and its in-memory storage) lives for the session.
+    pub fn with_apps_enabled(mut self, enabled: bool) -> Self {
+        if enabled {
+            self.apps = Some(nexus_webvm::InterpreterBackend::new(
+                nexus_webvm::Policy::local_apps(),
+                nexus_webvm::Limits::default(),
+            ));
+        }
+        self
+    }
+
+    /// Whether this session executes page apps when rendering.
+    pub fn apps_enabled(&self) -> bool {
+        self.apps.is_some()
+    }
+
+    /// Drain notifications recorded by executed apps since the last
+    /// drain, so a shell can display each exactly once. Empty when
+    /// apps are disabled.
+    pub fn take_app_notifications(&mut self) -> Vec<String> {
+        match &mut self.apps {
+            Some(backend) => backend.take_notifications(),
+            None => Vec::new(),
+        }
     }
 
     fn route(&mut self, site: &str) -> Result<Route, BrowserError> {
@@ -297,10 +331,24 @@ impl ClientSession {
         Ok(())
     }
 
-    pub fn render_current(&self) -> String {
-        match self.history.current() {
-            Some(v) => nexus_renderer::render_text(&v.page),
-            None => String::new(),
+    /// Render the current page. With apps enabled this runs the page's
+    /// apps (fresh capability check per call; storage persists across
+    /// calls within the session) and substitutes their outputs;
+    /// otherwise apps render as `(not executed)` placeholders.
+    /// Callers must call this once per navigation/display, not per
+    /// frame — execution has effects (storage, notifications).
+    pub fn render_current(&mut self) -> String {
+        let Some(visit) = self.history.current() else {
+            return String::new();
+        };
+        let page = visit.page.clone();
+        match &mut self.apps {
+            Some(backend) => {
+                let outcomes = backend.run_page(&page);
+                let outputs: Vec<String> = outcomes.iter().map(|o| o.output_or_error()).collect();
+                nexus_renderer::render_text_with_app_outputs(&page, &outputs)
+            }
+            None => nexus_renderer::render_text(&page),
         }
     }
 }
@@ -1010,6 +1058,65 @@ mod tests {
         assert_eq!(h.current().unwrap().path, "a");
         h.forward();
         assert_eq!(h.current().unwrap().path, "b");
+    }
+
+    #[test]
+    fn session_apps_off_by_default_on_with_opt_in() {
+        let app_page = Page {
+            metadata: Metadata {
+                schema: 1,
+                site: "example".into(),
+                path: "home".into(),
+                title: "Apps".into(),
+                revision: 1,
+            },
+            components: vec![
+                Component::App {
+                    app_id: "counter".into(),
+                    props: serde_json::json!({"start": 3, "times": 3}),
+                },
+                Component::App {
+                    app_id: "expr".into(),
+                    props: serde_json::json!({"expr": "notify(\"done\")"}),
+                },
+            ],
+            capabilities: vec![
+                nexus_content::Capability::Storage { max_kb: 512 },
+                nexus_content::Capability::Notify,
+            ],
+        };
+        let visit = || Visit {
+            site: "example".into(),
+            path: "home".into(),
+            page: app_page.clone(),
+        };
+        // Default: nothing executes, placeholder renders.
+        let mut plain = ClientSession::new("127.0.0.1:9");
+        assert!(!plain.apps_enabled());
+        plain.history.push(visit());
+        let text = plain.render_current();
+        assert!(text.contains("(not executed)"), "{text}");
+        assert!(plain.take_app_notifications().is_empty());
+        // Opt-in: counter + notify run; storage persists across renders
+        // in the session, so the second render continues counting.
+        let mut session = ClientSession::new("127.0.0.1:9").with_apps_enabled(true);
+        assert!(session.apps_enabled());
+        session.history.push(visit());
+        let text = session.render_current();
+        assert!(!text.contains("(not executed)"), "{text}");
+        assert!(text.contains("3\n  4\n  5"), "{text}");
+        assert_eq!(session.take_app_notifications(), ["done"]);
+        assert!(session.take_app_notifications().is_empty());
+        // Same session, counter now without `start`: continues from
+        // the stored value instead of restarting at 3.
+        let mut continued = app_page.clone();
+        continued.components[0] = Component::App {
+            app_id: "counter".into(),
+            props: serde_json::json!({"times": 3}),
+        };
+        session.history.replace_current(continued);
+        let text2 = session.render_current();
+        assert!(text2.contains("6\n  7\n  8"), "{text2}");
     }
 
     #[test]

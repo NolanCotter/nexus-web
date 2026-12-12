@@ -2,7 +2,8 @@ use nexus_browser::{navigate_cached, navigate_cached_verified, CacheStatus, Offl
 use nexus_resolver::{LocalResolver, Route};
 
 fn usage() -> &'static str {
-    "usage: nexus-browser [--server HOST:PORT] [--site NAME] [--path PATH] [--pin SITE_ID]"
+    "usage: nexus-browser [--server HOST:PORT] [--site NAME] [--path PATH] [--pin SITE_ID] [--enable-apps]\n\
+     --enable-apps  opt in to the safe WebVM interpreter (storage+notify only; off by default)"
 }
 
 fn main() {
@@ -10,6 +11,7 @@ fn main() {
     let mut site = "example".to_string();
     let mut path = "home".to_string();
     let mut pin: Option<String> = None;
+    let mut enable_apps = false;
 
     let mut args = std::env::args().skip(1).peekable();
     while let Some(a) = args.next() {
@@ -38,6 +40,7 @@ fn main() {
                     std::process::exit(2);
                 }))
             }
+            "--enable-apps" => enable_apps = true,
             "--help" | "-h" => {
                 println!("{}", usage());
                 return;
@@ -82,7 +85,25 @@ fn main() {
                     println!("[STALE VERIFIED (offline)] served from local cache")
                 }
             }
-            print!("{}", nexus_renderer::render_text(&page));
+            if enable_apps {
+                // Opt-in only: the safe interpreter runs this page's
+                // apps under the local-apps policy (storage+notify).
+                let mut backend = nexus_webvm::InterpreterBackend::new(
+                    nexus_webvm::Policy::local_apps(),
+                    nexus_webvm::Limits::default(),
+                );
+                let outcomes = backend.run_page(&page);
+                let outputs: Vec<String> = outcomes.iter().map(|o| o.output_or_error()).collect();
+                print!(
+                    "{}",
+                    nexus_renderer::render_text_with_app_outputs(&page, &outputs)
+                );
+                for msg in backend.take_notifications() {
+                    println!("[notify] {msg}");
+                }
+            } else {
+                print!("{}", nexus_renderer::render_text(&page));
+            }
         }
         Err(e) => {
             eprintln!("fetch {site}/{path} from {server}: {e}");

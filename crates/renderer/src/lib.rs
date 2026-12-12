@@ -9,7 +9,9 @@
 //! - nested [`Component::Collection`] rendering as indented `- ` bullets
 //! - [`Component::Image`] as an `[image: alt (content_id)]` placeholder
 //! - [`Component::App`] as a capability-gated `(not executed)` placeholder
-//!   listing the page's required capabilities.
+//!   listing the page's required capabilities — or, with
+//!   [`render_text_with_app_outputs`], the executed output text supplied
+//!   by an opt-in backend, in document order.
 
 use nexus_content::{Capability, Component, LinkTarget, Page};
 
@@ -17,35 +19,58 @@ use nexus_content::{Capability, Component, LinkTarget, Page};
 pub const WRAP_WIDTH: usize = 80;
 
 /// Render a page to human-readable terminal text (pure function).
+/// Apps render as `(not executed)` placeholders; use
+/// [`render_text_with_app_outputs`] for executed output.
 pub fn render_text(page: &Page) -> String {
-    let mut out = String::new();
-    let mut links: Vec<String> = Vec::new();
+    render_text_with_app_outputs(page, &[])
+}
 
-    out.push_str(&wrap_para(&page.metadata.title, "# ", "  ", WRAP_WIDTH));
-    out.push_str(&format!(
+/// Render a page, substituting each `App` component (document order,
+/// collections included) with the next entry of `app_outputs` — the
+/// display text a backend produced for that app (its output, or its
+/// `[error: …]` refusal). Apps beyond the supplied outputs fall back
+/// to the `(not executed)` placeholder; extra outputs are ignored.
+/// Pure: deciding whether any app runs is the caller's opt-in.
+pub fn render_text_with_app_outputs(page: &Page, app_outputs: &[String]) -> String {
+    let mut ctx = RenderCtx {
+        caps: &page.capabilities,
+        app_outputs,
+        app_idx: 0,
+        out: String::new(),
+        links: Vec::new(),
+    };
+
+    ctx.out
+        .push_str(&wrap_para(&page.metadata.title, "# ", "  ", WRAP_WIDTH));
+    ctx.out.push_str(&format!(
         "@{} /{}  rev:{}\n\n",
         page.metadata.site, page.metadata.path, page.metadata.revision
     ));
     for c in &page.components {
-        render_component(c, 0, false, &page.capabilities, &mut out, &mut links);
+        render_component(c, 0, false, &mut ctx);
     }
-    if !links.is_empty() {
-        out.push_str("Links:\n");
-        for (i, target) in links.iter().enumerate() {
-            out.push_str(&format!("  [{}] {}\n", i + 1, target));
+    if !ctx.links.is_empty() {
+        ctx.out.push_str("Links:\n");
+        for (i, target) in ctx.links.iter().enumerate() {
+            ctx.out.push_str(&format!("  [{}] {}\n", i + 1, target));
         }
     }
-    out
+    ctx.out
 }
 
-fn render_component(
-    c: &Component,
-    indent: usize,
-    bulleted: bool,
-    caps: &[Capability],
-    out: &mut String,
-    links: &mut Vec<String>,
-) {
+/// Mutable state threaded through the render walk: the page's declared
+/// capabilities (for `App` placeholders) and the app-output cursor, plus
+/// the accumulating output text and link index. Grouping these keeps
+/// `render_component` within clippy's argument budget.
+struct RenderCtx<'a> {
+    caps: &'a [Capability],
+    app_outputs: &'a [String],
+    app_idx: usize,
+    out: String,
+    links: Vec<String>,
+}
+
+fn render_component(c: &Component, indent: usize, bulleted: bool, ctx: &mut RenderCtx<'_>) {
     let pad = "  ".repeat(indent);
     let first = if bulleted {
         format!("{pad}- ")
@@ -59,85 +84,102 @@ fn render_component(
     };
     match c {
         Component::Text { text } => {
-            out.push_str(&wrap_para(text, &first, &cont, WRAP_WIDTH));
+            ctx.out
+                .push_str(&wrap_para(text, &first, &cont, WRAP_WIDTH));
             if !bulleted {
-                out.push('\n');
+                ctx.out.push('\n');
             }
         }
         Component::Heading { level, text } => {
             let marks = "#".repeat((*level).clamp(1, 6) as usize);
-            out.push_str(&wrap_para(
+            ctx.out.push_str(&wrap_para(
                 &format!("{marks} {text}"),
                 &first,
                 &cont,
                 WRAP_WIDTH,
             ));
             if !bulleted {
-                out.push('\n');
+                ctx.out.push('\n');
             }
         }
         Component::Image { alt, content_id } => {
-            out.push_str(&wrap_para(
+            ctx.out.push_str(&wrap_para(
                 &format!("[image: {alt} ({content_id})]"),
                 &first,
                 &cont,
                 WRAP_WIDTH,
             ));
             if !bulleted {
-                out.push('\n');
+                ctx.out.push('\n');
             }
         }
         Component::Link { label, target } => {
-            links.push(fmt_target(target));
-            let n = links.len();
-            out.push_str(&wrap_para(
+            ctx.links.push(fmt_target(target));
+            let n = ctx.links.len();
+            ctx.out.push_str(&wrap_para(
                 &format!("{label} [{n}]"),
                 &first,
                 &cont,
                 WRAP_WIDTH,
             ));
             if !bulleted {
-                out.push('\n');
+                ctx.out.push('\n');
             }
         }
         Component::Collection { items } => {
             for item in items {
                 match item {
-                    Component::Collection { .. } => {
-                        render_component(item, indent + 1, false, caps, out, links)
-                    }
-                    _ => render_component(item, indent + 1, true, caps, out, links),
+                    Component::Collection { .. } => render_component(item, indent + 1, false, ctx),
+                    _ => render_component(item, indent + 1, true, ctx),
                 }
             }
             // Blank line after a top-level list; nested lists stay tight.
             if indent == 0 && !bulleted {
-                out.push('\n');
+                ctx.out.push('\n');
             }
         }
         Component::App { app_id, props } => {
-            out.push_str(&wrap_para(
+            if let Some(output) = ctx.app_outputs.get(ctx.app_idx) {
+                ctx.app_idx += 1;
+                ctx.out.push_str(&wrap_para(
+                    &format!("[app:{app_id}]"),
+                    &first,
+                    &cont,
+                    WRAP_WIDTH,
+                ));
+                let sub = format!("{cont}  ");
+                for line in output.lines() {
+                    ctx.out.push_str(&wrap_para(line, &sub, &sub, WRAP_WIDTH));
+                }
+                if !bulleted {
+                    ctx.out.push('\n');
+                }
+                return;
+            }
+            ctx.out.push_str(&wrap_para(
                 &format!("[app:{app_id}] (not executed)"),
                 &first,
                 &cont,
                 WRAP_WIDTH,
             ));
             let sub = format!("{cont}  ");
-            let req = if caps.is_empty() {
+            let req = if ctx.caps.is_empty() {
                 "none".to_string()
             } else {
-                caps.iter()
+                ctx.caps
+                    .iter()
                     .map(fmt_capability)
                     .collect::<Vec<_>>()
                     .join(", ")
             };
-            out.push_str(&wrap_para(
+            ctx.out.push_str(&wrap_para(
                 &format!("requires: {req}"),
                 &sub,
                 &sub,
                 WRAP_WIDTH,
             ));
             if !props.is_null() {
-                out.push_str(&wrap_para(
+                ctx.out.push_str(&wrap_para(
                     &format!("props: {props}"),
                     &sub,
                     &sub,
@@ -145,7 +187,7 @@ fn render_component(
                 ));
             }
             if !bulleted {
-                out.push('\n');
+                ctx.out.push('\n');
             }
         }
     }
@@ -411,6 +453,70 @@ Links:
         assert!(s.contains("[app:clock] (not executed)"));
         assert!(s.contains("requires: none"));
         assert!(!s.contains("props:"));
+    }
+
+    #[test]
+    fn executed_app_outputs_render_in_order_snapshot() {
+        let mut p = page();
+        p.capabilities = vec![Capability::Storage { max_kb: 512 }, Capability::Notify];
+        p.components = vec![
+            Component::App {
+                app_id: "counter".into(),
+                props: json!({"start": 3}),
+            },
+            Component::App {
+                app_id: "expr".into(),
+                props: json!({"expr": "start * 2 + 1", "start": 3}),
+            },
+        ];
+        let s = render_text_with_app_outputs(&p, &["3\n4\n5".into(), "7".into()]);
+        let expected = "\
+# Example
+@example /home  rev:1
+
+[app:counter]
+  3
+  4
+  5
+
+[app:expr]
+  7
+
+";
+        assert_eq!(s, expected);
+        // The pure path still shows the placeholder for the same page.
+        assert!(render_text(&p).contains("(not executed)"));
+    }
+
+    #[test]
+    fn executed_outputs_follow_nested_document_order_with_fallback() {
+        let mut p = page();
+        p.components = vec![
+            Component::Collection {
+                items: vec![
+                    Component::App {
+                        app_id: "echo".into(),
+                        props: json!({"text": "one"}),
+                    },
+                    Component::Collection {
+                        items: vec![Component::App {
+                            app_id: "echo".into(),
+                            props: json!({"text": "two"}),
+                        }],
+                    },
+                ],
+            },
+            Component::App {
+                app_id: "echo".into(),
+                props: json!({"text": "three"}),
+            },
+        ];
+        // Only two outputs supplied: the third app keeps its placeholder.
+        let s = render_text_with_app_outputs(&p, &["one".into(), "two".into()]);
+        let i1 = s.find("one").expect("first output");
+        let i2 = s.find("two").expect("second output");
+        let i3 = s.find("(not executed)").expect("placeholder fallback");
+        assert!(i1 < i2 && i2 < i3, "{s}");
     }
 
     #[test]

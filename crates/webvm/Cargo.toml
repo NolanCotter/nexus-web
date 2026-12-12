@@ -3,7 +3,7 @@ name = "nexus-webvm"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Capability-gated sandbox stub for interactive components"
+description = "Capability-gated, opt-in safe interpreter for interactive components"
 
 [lib]
 name = "nexus_webvm"

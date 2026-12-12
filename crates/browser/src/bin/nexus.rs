@@ -12,7 +12,8 @@ const DEFAULT_SERVER: &str = "127.0.0.1:7843";
 
 fn usage() -> &'static str {
     "usage:\n\
-      nexus browse <site[/path]> [--server HOST:PORT] [--pin SITE_ID]\n\
+      nexus browse <site[/path]> [--server HOST:PORT] [--pin SITE_ID] [--enable-apps]\n\
+      (--enable-apps opts in to the safe WebVM interpreter: storage+notify only)\n\
       nexus sync --server HOST:PORT --site NAME --dir PATH [--pin SITE_ID] [--delete]\n\
       nexus cache-gc [--dir PATH]\n\
       nexus export --server HOST:PORT --site NAME --out FILE [--pin SITE_ID]\n\
@@ -60,10 +61,11 @@ fn parse_command(line: &str) -> Command {
 }
 
 /// Err(code) once the process should exit (help/version printed, or bad args).
-fn parse_args(args: &[String]) -> Result<(String, Option<String>, Option<String>), i32> {
+fn parse_args(args: &[String]) -> Result<(String, Option<String>, Option<String>, bool), i32> {
     let mut server = DEFAULT_SERVER.to_string();
     let mut target = None;
     let mut pin: Option<String> = None;
+    let mut enable_apps = false;
     let mut it = args.iter().peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -93,6 +95,7 @@ fn parse_args(args: &[String]) -> Result<(String, Option<String>, Option<String>
                     }
                 });
             }
+            "--enable-apps" => enable_apps = true,
             "browse" => {}
             s if s.starts_with('-') => {
                 eprintln!("unknown arg: {s}\n{}", usage());
@@ -101,7 +104,7 @@ fn parse_args(args: &[String]) -> Result<(String, Option<String>, Option<String>
             s => target = Some(s.to_string()),
         }
     }
-    Ok((server, target, pin))
+    Ok((server, target, pin, enable_apps))
 }
 
 fn sync_usage() -> &'static str {
@@ -367,7 +370,7 @@ fn cmd_export(args: &[String]) -> i32 {
     }
 }
 
-fn render(session: &ClientSession) {
+fn render(session: &mut ClientSession) {
     if let Some(v) = session.history.current() {
         println!(
             "[{} of {}] @{} /{}",
@@ -388,6 +391,9 @@ fn render(session: &ClientSession) {
         _ => {}
     }
     print!("{}", session.render_current());
+    for msg in session.take_app_notifications() {
+        println!("[notify] {msg}");
+    }
     let _ = io::stdout().flush();
 }
 
@@ -466,7 +472,7 @@ fn main() {
     if args.first().is_some_and(|a| a == "history") {
         std::process::exit(cmd_history());
     }
-    let (server, target, pin) = match parse_args(&args) {
+    let (server, target, pin, enable_apps) = match parse_args(&args) {
         Ok(t) => t,
         Err(code) => std::process::exit(code),
     };
@@ -477,7 +483,8 @@ fn main() {
 
     let mut session = ClientSession::new(server)
         .with_pin(pin)
-        .with_cache(nexus_browser::OfflineCache::open_default());
+        .with_cache(nexus_browser::OfflineCache::open_default())
+        .with_apps_enabled(enable_apps);
     if let Err(e) = session.open(&target) {
         eprintln!("nexus: {target}: {e}");
         std::process::exit(1);
@@ -485,7 +492,7 @@ fn main() {
     if let Ok((site, path)) = nexus_browser::parse_target(&target) {
         record_visit(&site, &path);
     }
-    render(&session);
+    render(&mut session);
     interactive(&mut session);
 }
 
@@ -535,7 +542,8 @@ mod tests {
             (
                 "127.0.0.1:9".to_string(),
                 Some("example/home".to_string()),
-                None
+                None,
+                false
             )
         );
         assert_eq!(
@@ -543,7 +551,8 @@ mod tests {
             (
                 DEFAULT_SERVER.to_string(),
                 Some("example".to_string()),
-                None
+                None,
+                false
             )
         );
         assert_eq!(
@@ -557,7 +566,17 @@ mod tests {
             (
                 DEFAULT_SERVER.to_string(),
                 Some("example".to_string()),
-                Some("abc123".to_string())
+                Some("abc123".to_string()),
+                false
+            )
+        );
+        assert_eq!(
+            parse_args(&["browse".into(), "example".into(), "--enable-apps".into()]).unwrap(),
+            (
+                DEFAULT_SERVER.to_string(),
+                Some("example".to_string()),
+                None,
+                true
             )
         );
         assert_eq!(parse_args(&["--nope".into()]), Err(2));

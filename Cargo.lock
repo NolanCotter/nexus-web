@@ -459,6 +459,7 @@ dependencies = [
  "nexus-server",
  "nexus-storage",
  "nexus-transport",
+ "nexus-webvm",
  "ratatui",
  "serde",
  "serde_json",
