@@ -251,7 +251,10 @@ impl SiteStore {
 
     /// Load every `*.json` file in `dir` as path = file stem for `site`.
     pub fn load_dir(&mut self, site: &str, dir: &std::path::Path) -> Result<usize, ServerError> {
-        let mut count = 0;
+        // Stage everything first: a mid-load failure (e.g. metadata
+        // mismatch) must abort the whole load without serving any page
+        // from it, regardless of directory iteration order.
+        let mut staged_pages: Vec<(String, Vec<u8>)> = Vec::new();
         let entries = std::fs::read_dir(dir).map_err(|e| ServerError::Content(e.to_string()))?;
         for entry in entries {
             let entry = entry.map_err(|e| ServerError::Content(e.to_string()))?;
@@ -273,12 +276,12 @@ impl SiteStore {
                     path.display()
                 )));
             }
-            self.insert(site, stem, bytes);
-            count += 1;
+            staged_pages.push((stem.to_string(), bytes));
         }
         // Optional `endpoints/` subdir: `<name>.json` files holding JSON
         // arrays of SignedRecord, served at `RECORDS <name> @<name>`
         // (ADR 010). Missing dir = no endpoint records, not an error.
+        let mut staged_records: Vec<(String, Vec<u8>)> = Vec::new();
         let endpoints = dir.join("endpoints");
         if endpoints.is_dir() {
             let entries =
@@ -311,8 +314,15 @@ impl SiteStore {
                         path.display()
                     )));
                 }
-                self.insert_endpoint_records(name, bytes);
+                staged_records.push((name.to_string(), bytes));
             }
+        }
+        let count = staged_pages.len();
+        for (stem, bytes) in staged_pages {
+            self.insert(site, &stem, bytes);
+        }
+        for (name, bytes) in staged_records {
+            self.insert_endpoint_records(&name, bytes);
         }
         Ok(count)
     }
