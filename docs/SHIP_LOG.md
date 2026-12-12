@@ -64,12 +64,25 @@ Legitimate engineering increments only. One line per coherent change.
   and `nexus-tui` (which also gains app rendering parity with the CLI).
   ADR-0001 §6 renderer/webvm checklist now fully marked, with the
   unsafe-free caveat recorded: no seccomp/rlimit inside the worker.
+- [x] #56 M7 replication spike (two-node FsStore harness, `experiment/m7-replication-spike`):
+  inventory exchange + symmetric-difference NXPACK1 pulls, partitions
+  (drop/duplicate/reorder/tamper/sever), adversarial packs/inventories/records,
+  quota pressure, offline outbox across restart, 10³/10⁴ cost runs.
+  **G1/G2/G4/G5 pass; G3 NO-GO**: full-inventory reconciliation is O(N) per
+  pass — 9.38% overhead at a cold 10⁴ × 1 KiB mirror, 16.41% with hex ids,
+  18.75% at 512 B, but 62,507% for a +1-blob incremental sync (647 KB idle
+  pass moves 0 payload). Record LWW also unsupported: `ResourceRecord` has no
+  version (max-expiry keeps the older write). ADR-011 §7 has the tables and
+  re-scope criteria; M7 stays pack-only. Harness not merged.
 - Next: WASM engine decision (ADR-0001 §4.3 open question — interpreter
   is the v1 answer; a WASM engine would run inside the same worker);
   M7 replication/offline. DHT stays NO-GO per #46.
   - [x] M7 spike ADR (`docs/decisions/011-replication-protocol-spike.md`):
-    hypotheses H1–H4 + gates G1–G5 defined before any protocol design;
-    spike itself not yet run.
+    hypotheses H1–H4 + gates G1–G5 defined before any protocol design.
+  - [x] M7 spike run (#56): overall NO-GO on G3; re-scope requires sublinear
+    set reconciliation (Merkle ranges / IBLT / version vectors) or a
+    cold-full-mirror-only M7 v0, plus record versioning and quota/outbox
+    retention policy.
 
 ## Notes (wave 2, 2026-09-17)
 - `cargo test --workspace`: 141+ passed, 0 failed. `cargo fmt --check`: clean.
