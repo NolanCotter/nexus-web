@@ -127,10 +127,10 @@ N=10⁴ (one full mirror, binary ids unless noted):
 
 | case | payload | inventory | control | overhead | wall |
 |---|---|---|---|---|---|
-| 512 B blobs | 5,120,000 | 640,000 | 320,008 | **18.75%** | 2.78 s |
-| 1 KiB blobs | 10,240,000 | 640,000 | 320,008 | **9.38%** | 1.84 s |
-| 1 KiB, hex inventory | 10,240,000 | 1,360,000 | 320,008 | **16.41%** | 1.31 s |
-| pages profile (548/751/1820 B, the repo's example-site sizes) | 10,396,175 | 640,000 | 320,008 | **9.23%** | 1.99 s |
+| 512 B blobs | 5,120,000 | 640,000 | 320,008 | **18.75%** | 2.49 s |
+| 1 KiB blobs | 10,240,000 | 640,000 | 320,008 | **9.38%** | 2.63 s |
+| 1 KiB, hex inventory | 10,240,000 | 1,360,000 | 320,008 | **16.41%** | 1.69 s |
+| pages profile (548/751/1820 B, the repo's example-site sizes) | 10,396,175 | 640,000 | 320,008 | **9.23%** | 2.34 s |
 
 Incremental deltas after a converged 10⁴ × 1 KiB pair (the actual M7 use
 case: periodic/ambient sync, not a cold mirror):
@@ -144,7 +144,7 @@ case: periodic/ambient sync, not a cold mirror):
 
 Concurrent writes: 25 trials, 120 blobs/side plus 25% shared content,
 sizes 64 B–4 KiB — 25/25 converged, 0 lost, 0 unverifiable serves; median
-111 ms, max 436 ms; 2,163.5 wire bytes per converged blob, overhead 4.32%.
+84.5 ms, max 108.6 ms; 2,163.5 wire bytes per converged blob, overhead 4.32%.
 
 Partitions (120+120 disjoint blobs unless noted):
 
