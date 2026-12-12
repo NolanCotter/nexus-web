@@ -186,9 +186,9 @@ pub struct ClientSession {
     pin: Option<String>,
     cache: Option<OfflineCache>,
     last_status: Option<CacheStatus>,
-    /// Opt-in safe-interpreter backend (`--enable-apps`); `None` means
-    /// apps render as `(not executed)` placeholders and nothing runs.
-    apps: Option<nexus_webvm::InterpreterBackend>,
+    /// Opt-in app executor (`--enable-apps` / `--isolate-apps`); `None`
+    /// means apps render as `(not executed)` placeholders and nothing runs.
+    apps: Option<Box<dyn nexus_webvm::AppRunner>>,
     pub history: History,
 }
 
@@ -238,11 +238,32 @@ impl ClientSession {
     /// The backend (and its in-memory storage) lives for the session.
     pub fn with_apps_enabled(mut self, enabled: bool) -> Self {
         if enabled {
-            self.apps = Some(nexus_webvm::InterpreterBackend::new(
+            self.apps = Some(Box::new(nexus_webvm::InterpreterBackend::new(
                 nexus_webvm::Policy::local_apps(),
                 nexus_webvm::Limits::default(),
-            ));
+            )));
         }
+        self
+    }
+
+    /// Opt in to executing page apps **in a separate OS process**
+    /// (ADR 0001 §7 item 4): each page's apps run inside a fresh
+    /// `current_exe() --webvm-worker` child under a wall-clock watchdog;
+    /// a hung or crashed worker is killed and only affects that page's
+    /// app outcomes. Grants and app storage die with the child.
+    /// `worker` overrides the spawn spec (used by tests); `None` uses
+    /// the current executable in worker mode.
+    pub fn with_apps_isolated(mut self, worker: Option<nexus_webvm::process::WorkerSpec>) -> Self {
+        let spec = worker.or_else(|| nexus_webvm::process::WorkerSpec::current_exe_worker().ok());
+        if let Some(spec) = spec {
+            self.apps = Some(Box::new(nexus_webvm::process::ProcessBackend::local(spec)));
+        }
+        self
+    }
+
+    /// Inject a custom app executor (tests, embedders).
+    pub fn with_app_runner(mut self, runner: Box<dyn nexus_webvm::AppRunner>) -> Self {
+        self.apps = Some(runner);
         self
     }
 

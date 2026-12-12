@@ -25,6 +25,7 @@
 //! executes the bytes of one.
 
 pub mod expr;
+pub mod process;
 
 use std::collections::HashMap;
 
@@ -34,7 +35,7 @@ use thiserror::Error;
 
 /// Sandbox decision failures: denied capabilities, missing backends,
 /// bad programs, and exhausted budgets.
-#[derive(Debug, Clone, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Error, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VmError {
     /// Policy refused the capability (carries the reason).
     #[error("denied: {0}")]
@@ -283,6 +284,26 @@ pub trait Backend: Send {
     fn run(&mut self, app_id: &str, props: &serde_json::Value) -> Result<String, VmError>;
 }
 
+/// Session-facing app executor: the shape a browser shell needs from any
+/// app backend — one whole-page run plus a notification drain.
+/// Implemented by [`InterpreterBackend`] (in-process) and
+/// [`process::ProcessBackend`] (apps in a child OS process).
+pub trait AppRunner: std::fmt::Debug + Send {
+    /// Execute every app on `page` under a fresh capability check.
+    fn run_page(&mut self, page: &Page) -> Vec<AppOutcome>;
+    /// Drain notifications recorded by executed apps since the last drain.
+    fn take_notifications(&mut self) -> Vec<String>;
+}
+
+impl AppRunner for InterpreterBackend {
+    fn run_page(&mut self, page: &Page) -> Vec<AppOutcome> {
+        InterpreterBackend::run_page(self, page)
+    }
+    fn take_notifications(&mut self) -> Vec<String> {
+        InterpreterBackend::take_notifications(self)
+    }
+}
+
 /// Backend that implements nothing: every run fails with `NotImplemented`.
 #[derive(Debug, Default)]
 pub struct NullBackend;
@@ -484,6 +505,25 @@ impl InterpreterBackend {
         self.granted_kinds.clear();
         self.page_storage_quota_bytes = None;
         outcomes
+    }
+
+    /// Run a single app as if `granted`/`page_quota` were this page's
+    /// freshly brokered grant set; both are cleared after the call.
+    /// The process-isolated worker uses this to apply the parent's
+    /// broker decisions exactly.
+    pub fn run_app_scoped(
+        &mut self,
+        app_id: &str,
+        props: &serde_json::Value,
+        granted: &[String],
+        page_storage_quota_bytes: Option<usize>,
+    ) -> Result<String, VmError> {
+        self.granted_kinds = granted.to_vec();
+        self.page_storage_quota_bytes = page_storage_quota_bytes;
+        let out = self.run_inner(app_id, props);
+        self.granted_kinds.clear();
+        self.page_storage_quota_bytes = None;
+        out
     }
 
     /// One app run with no fresh page check and no grants (grants only

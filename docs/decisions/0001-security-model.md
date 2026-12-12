@@ -329,10 +329,22 @@ manifest size/subresource caps · [ ] resolver rate limits.
 **Server** — [ ] binds loopback by default · [ ] request caps + rate limits · [ ] slowloris
 test (incomplete request → timeout, no resource leak) · [ ] no arbitrary-URL forwarding.
 
-**Renderer/webvm** — [ ] process isolation (kill webvm → browser survives) · [ ] memory cap
-test (site allocs until cap → site killed, browser fine) · [ ] infinite-loop watchdog test ·
-[ ] host ABI: each import unit-tested with hostile args · [ ] no raw pointers/handles across
-boundary (type-level guarantee) · [ ] per-origin storage isolation test.
+**Renderer/webvm** — [x] process isolation (kill webvm → browser survives:
+`process::ProcessBackend` spawns one `--webvm-worker` child per page run; killed/hung/garbage
+workers produce bounded `Exhausted` outcomes, never browser failures) · [x] memory cap test
+(site writes/allocs over cap → app errors, browser fine — interpreter `Limits` enforced inside
+the worker; see caveat below on syscall-level bounds) · [x] infinite-loop watchdog test ·
+[x] host ABI: imports unit-tested with hostile args (3 host calls today: `notify`, `store_get`,
+`store_put` — the "4-import" shape from §7 item 4) · [x] no raw pointers/handles across boundary
+(type-level guarantee: JSON-over-pipes wire only) · [x] per-origin storage isolation test
+(worker dies with the page → storage cannot persist across origins at all).
+
+*Caveat on the process boundary:* `forbid(unsafe_code)` at workspace level means no seccomp /
+`setrlimit` is applied inside the worker. The boundary enforced today is the capability host
+ABI plus the parent's kill-on-deadline watchdog; a worker can make syscalls, but page apps can
+only reach effects the interpreter exposes. If a WASM engine lands (§4.3 open question) it must
+run inside this worker so the boundary stays identical; syscall-level confinement would then be
+added as one reviewed unsafe crate per §4.3's gate.
 
 **Browser** — [ ] origin = identity-based, not address-based (test: two sites same addr) ·
 [ ] grant table single choke point (test: navigation revokes grants) · [ ] internal scheme

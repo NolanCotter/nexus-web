@@ -54,6 +54,10 @@ pub struct TuiState {
     find_matches: Vec<usize>,
     find_pos: usize,
     show_help: bool,
+    /// Page text rendered once per successful navigation. App execution
+    /// happens here — never per draw — so `notify`/`store_*` effects fire
+    /// exactly once per page view like the CLI's single render.
+    rendered: Option<String>,
 }
 
 impl TuiState {
@@ -70,6 +74,7 @@ impl TuiState {
             find_matches: Vec::new(),
             find_pos: 0,
             show_help: false,
+            rendered: None,
         }
     }
 
@@ -87,6 +92,7 @@ impl TuiState {
                     self.record_visit(&v.site.clone(), &v.path.clone());
                 }
                 self.status = self.where_am_i();
+                self.refresh_rendered();
             }
             Err(e) if matches!(e, BrowserError::Transport(_)) => {
                 self.status = format!("offline: {e}");
@@ -120,9 +126,41 @@ impl TuiState {
                 self.scroll = 0;
                 self.clear_find();
                 self.status = self.where_am_i();
+                self.refresh_rendered();
             }
             Err(e) => self.status = format!("{empty_note}: {e}"),
         }
+    }
+
+    /// Render the current page once (running its apps when an executor
+    /// is attached) and stash the text plus any `notify` lines.
+    fn refresh_rendered(&mut self) {
+        if self.session.history.current().is_none() {
+            return;
+        }
+        let text = self.session.render_current();
+        let notes = self.session.take_app_notifications();
+        self.rendered = Some(if notes.is_empty() {
+            text
+        } else {
+            let mut out = String::new();
+            for n in notes {
+                out.push_str("[notify] ");
+                out.push_str(&n);
+                out.push('\n');
+            }
+            out.push_str(&text);
+            out
+        });
+    }
+
+    /// Attach an app executor (see `ClientSession::with_apps_enabled` /
+    /// `with_apps_isolated`). Pages render with app outputs and `notify`
+    /// effects surface as `[notify]` lines — CLI parity.
+    pub fn with_app_runner(mut self, runner: Box<dyn nexus_webvm::AppRunner>) -> Self {
+        let session = std::mem::replace(&mut self.session, ClientSession::new(String::new()));
+        self.session = session.with_app_runner(runner);
+        self
     }
 
     /// Attach the offline page cache: fetches fall back to cached
@@ -150,8 +188,14 @@ impl TuiState {
     }
 
     /// Current page rendered as terminal lines (unwrapped here; the
-    /// widget layer wraps).
+    /// widget layer wraps). Text is rendered once per navigation so app
+    /// effects fire once, not per draw.
     pub fn page_lines(&self) -> Vec<String> {
+        if let Some(text) = &self.rendered {
+            return text.lines().map(str::to_string).collect();
+        }
+        // Pages pushed into history without a navigation (tests) still
+        // render lazily — no app executor is consulted on this path.
         match self.session.history.current() {
             Some(v) => nexus_renderer::render_text(&v.page)
                 .lines()

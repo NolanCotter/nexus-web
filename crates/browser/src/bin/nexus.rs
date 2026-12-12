@@ -12,8 +12,9 @@ const DEFAULT_SERVER: &str = "127.0.0.1:7843";
 
 fn usage() -> &'static str {
     "usage:\n\
-      nexus browse <site[/path]> [--server HOST:PORT] [--pin SITE_ID] [--enable-apps]\n\
-      (--enable-apps opts in to the safe WebVM interpreter: storage+notify only)\n\
+      nexus browse <site[/path]> [--server HOST:PORT] [--pin SITE_ID] [--enable-apps | --isolate-apps]\n\
+      (--enable-apps opts in to the safe WebVM interpreter: storage+notify only;\n\
+       --isolate-apps runs apps in a separate OS process under a watchdog)\n\
       nexus sync --server HOST:PORT --site NAME --dir PATH [--pin SITE_ID] [--delete]\n\
       nexus cache-gc [--dir PATH]\n\
       nexus export --server HOST:PORT --site NAME --out FILE [--pin SITE_ID]\n\
@@ -60,12 +61,23 @@ fn parse_command(line: &str) -> Command {
     }
 }
 
+/// Parsed `nexus browse` arguments.
+#[derive(Debug, PartialEq, Eq)]
+struct BrowseArgs {
+    server: String,
+    target: Option<String>,
+    pin: Option<String>,
+    enable_apps: bool,
+    isolate_apps: bool,
+}
+
 /// Err(code) once the process should exit (help/version printed, or bad args).
-fn parse_args(args: &[String]) -> Result<(String, Option<String>, Option<String>, bool), i32> {
+fn parse_args(args: &[String]) -> Result<BrowseArgs, i32> {
     let mut server = DEFAULT_SERVER.to_string();
     let mut target = None;
     let mut pin: Option<String> = None;
     let mut enable_apps = false;
+    let mut isolate_apps = false;
     let mut it = args.iter().peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -96,6 +108,7 @@ fn parse_args(args: &[String]) -> Result<(String, Option<String>, Option<String>
                 });
             }
             "--enable-apps" => enable_apps = true,
+            "--isolate-apps" => isolate_apps = true,
             "browse" => {}
             s if s.starts_with('-') => {
                 eprintln!("unknown arg: {s}\n{}", usage());
@@ -104,7 +117,13 @@ fn parse_args(args: &[String]) -> Result<(String, Option<String>, Option<String>
             s => target = Some(s.to_string()),
         }
     }
-    Ok((server, target, pin, enable_apps))
+    Ok(BrowseArgs {
+        server,
+        target,
+        pin,
+        enable_apps,
+        isolate_apps,
+    })
 }
 
 fn sync_usage() -> &'static str {
@@ -460,6 +479,12 @@ fn interactive(session: &mut ClientSession) {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Hidden mode: this binary doubling as the isolated webvm worker
+    // (see nexus_webvm::process / --isolate-apps). Never for users.
+    if args.first().is_some_and(|a| a == "--webvm-worker") {
+        nexus_webvm::process::worker_stdio();
+        return;
+    }
     if args.first().is_some_and(|a| a == "sync") {
         std::process::exit(cmd_sync(&args));
     }
@@ -472,19 +497,22 @@ fn main() {
     if args.first().is_some_and(|a| a == "history") {
         std::process::exit(cmd_history());
     }
-    let (server, target, pin, enable_apps) = match parse_args(&args) {
-        Ok(t) => t,
+    let parsed = match parse_args(&args) {
+        Ok(a) => a,
         Err(code) => std::process::exit(code),
     };
-    let Some(target) = target else {
+    let Some(target) = parsed.target else {
         eprintln!("{}", usage());
         std::process::exit(2);
     };
 
-    let mut session = ClientSession::new(server)
-        .with_pin(pin)
+    let mut session = ClientSession::new(parsed.server)
+        .with_pin(parsed.pin)
         .with_cache(nexus_browser::OfflineCache::open_default())
-        .with_apps_enabled(enable_apps);
+        .with_apps_enabled(parsed.enable_apps);
+    if parsed.isolate_apps {
+        session = session.with_apps_isolated(None);
+    }
     if let Err(e) = session.open(&target) {
         eprintln!("nexus: {target}: {e}");
         std::process::exit(1);
@@ -539,21 +567,23 @@ mod tests {
                 "127.0.0.1:9".into()
             ])
             .unwrap(),
-            (
-                "127.0.0.1:9".to_string(),
-                Some("example/home".to_string()),
-                None,
-                false
-            )
+            BrowseArgs {
+                server: "127.0.0.1:9".to_string(),
+                target: Some("example/home".to_string()),
+                pin: None,
+                enable_apps: false,
+                isolate_apps: false,
+            }
         );
         assert_eq!(
             parse_args(&["example".into()]).unwrap(),
-            (
-                DEFAULT_SERVER.to_string(),
-                Some("example".to_string()),
-                None,
-                false
-            )
+            BrowseArgs {
+                server: DEFAULT_SERVER.to_string(),
+                target: Some("example".to_string()),
+                pin: None,
+                enable_apps: false,
+                isolate_apps: false,
+            }
         );
         assert_eq!(
             parse_args(&[
@@ -563,21 +593,33 @@ mod tests {
                 "abc123".into()
             ])
             .unwrap(),
-            (
-                DEFAULT_SERVER.to_string(),
-                Some("example".to_string()),
-                Some("abc123".to_string()),
-                false
-            )
+            BrowseArgs {
+                server: DEFAULT_SERVER.to_string(),
+                target: Some("example".to_string()),
+                pin: Some("abc123".to_string()),
+                enable_apps: false,
+                isolate_apps: false,
+            }
         );
         assert_eq!(
             parse_args(&["browse".into(), "example".into(), "--enable-apps".into()]).unwrap(),
-            (
-                DEFAULT_SERVER.to_string(),
-                Some("example".to_string()),
-                None,
-                true
-            )
+            BrowseArgs {
+                server: DEFAULT_SERVER.to_string(),
+                target: Some("example".to_string()),
+                pin: None,
+                enable_apps: true,
+                isolate_apps: false,
+            }
+        );
+        assert_eq!(
+            parse_args(&["browse".into(), "example".into(), "--isolate-apps".into()]).unwrap(),
+            BrowseArgs {
+                server: DEFAULT_SERVER.to_string(),
+                target: Some("example".to_string()),
+                pin: None,
+                enable_apps: false,
+                isolate_apps: true,
+            }
         );
         assert_eq!(parse_args(&["--nope".into()]), Err(2));
         assert_eq!(parse_args(&["--help".into()]), Err(0));

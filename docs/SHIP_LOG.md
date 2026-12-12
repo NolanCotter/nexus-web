@@ -56,7 +56,17 @@ Legitimate engineering increments only. One line per coherent change.
 - [x] #52 endpoint failover across route endpoints (statuses never mask)
 - [x] #53 adversarial corpus for LIST/RECORDS-@/if_id + fuzz seeds
 - [x] #54 exact mirrors: `nexus sync --delete` (symlinks/foreign files never touched)
-- Next: DHT past gates, WebVM execution.
+- [x] #55 M6 WebVM process isolation: `nexus_webvm::process::ProcessBackend`
+  runs every page's apps in a fresh `--webvm-worker` child (JSON line
+  protocol, 512 KiB wire cap) under a wall-clock watchdog; killed/crashed/
+  hung workers map to bounded `Exhausted` outcomes. Grants and storage die
+  with the worker. Wired via `--isolate-apps` on `nexus`, `nexus-browser`,
+  and `nexus-tui` (which also gains app rendering parity with the CLI).
+  ADR-0001 §6 renderer/webvm checklist now fully marked, with the
+  unsafe-free caveat recorded: no seccomp/rlimit inside the worker.
+- Next: WASM engine decision (ADR-0001 §4.3 open question — interpreter
+  is the v1 answer; a WASM engine would run inside the same worker);
+  M7 replication/offline. DHT stays NO-GO per #46.
 
 ## Notes (wave 2, 2026-09-17)
 - `cargo test --workspace`: 141+ passed, 0 failed. `cargo fmt --check`: clean.

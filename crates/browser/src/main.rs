@@ -2,18 +2,26 @@ use nexus_browser::{navigate_cached, navigate_cached_verified, CacheStatus, Offl
 use nexus_resolver::{LocalResolver, Route};
 
 fn usage() -> &'static str {
-    "usage: nexus-browser [--server HOST:PORT] [--site NAME] [--path PATH] [--pin SITE_ID] [--enable-apps]\n\
-     --enable-apps  opt in to the safe WebVM interpreter (storage+notify only; off by default)"
+    "usage: nexus-browser [--server HOST:PORT] [--site NAME] [--path PATH] [--pin SITE_ID] [--enable-apps | --isolate-apps]\n\
+     --enable-apps   opt in to the safe WebVM interpreter (storage+notify only; off by default)\n\
+     --isolate-apps  same policy, but apps execute in a separate OS process under a watchdog"
 }
 
 fn main() {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    // Hidden mode: this binary doubling as the isolated webvm worker.
+    if argv.first().is_some_and(|a| a == "--webvm-worker") {
+        nexus_webvm::process::worker_stdio();
+        return;
+    }
     let mut server = "127.0.0.1:7843".to_string();
     let mut site = "example".to_string();
     let mut path = "home".to_string();
     let mut pin: Option<String> = None;
     let mut enable_apps = false;
+    let mut isolate_apps = false;
 
-    let mut args = std::env::args().skip(1).peekable();
+    let mut args = argv.into_iter().peekable();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--server" => {
@@ -41,6 +49,7 @@ fn main() {
                 }))
             }
             "--enable-apps" => enable_apps = true,
+            "--isolate-apps" => isolate_apps = true,
             "--help" | "-h" => {
                 println!("{}", usage());
                 return;
@@ -85,13 +94,23 @@ fn main() {
                     println!("[STALE VERIFIED (offline)] served from local cache")
                 }
             }
-            if enable_apps {
-                // Opt-in only: the safe interpreter runs this page's
-                // apps under the local-apps policy (storage+notify).
-                let mut backend = nexus_webvm::InterpreterBackend::new(
-                    nexus_webvm::Policy::local_apps(),
-                    nexus_webvm::Limits::default(),
-                );
+            if enable_apps || isolate_apps {
+                // Opt-in only: apps run under the local-apps policy
+                // (storage+notify) — in a child process when isolated.
+                let mut backend: Box<dyn nexus_webvm::AppRunner> = if isolate_apps {
+                    match nexus_webvm::process::WorkerSpec::current_exe_worker() {
+                        Ok(spec) => Box::new(nexus_webvm::process::ProcessBackend::local(spec)),
+                        Err(e) => {
+                            eprintln!("isolated worker unavailable: {e}");
+                            std::process::exit(2);
+                        }
+                    }
+                } else {
+                    Box::new(nexus_webvm::InterpreterBackend::new(
+                        nexus_webvm::Policy::local_apps(),
+                        nexus_webvm::Limits::default(),
+                    ))
+                };
                 let outcomes = backend.run_page(&page);
                 let outputs: Vec<String> = outcomes.iter().map(|o| o.output_or_error()).collect();
                 print!(

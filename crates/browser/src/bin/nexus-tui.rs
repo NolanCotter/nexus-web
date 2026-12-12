@@ -24,7 +24,7 @@ use std::io;
 const DEFAULT_SERVER: &str = "127.0.0.1:7843";
 
 fn usage() -> &'static str {
-    "usage: nexus-tui [--server HOST:PORT] [--pin SITE_ID] [site[/path]]"
+    "usage: nexus-tui [--server HOST:PORT] [--pin SITE_ID] [--enable-apps | --isolate-apps] [site[/path]]"
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -32,12 +32,16 @@ struct Args {
     server: String,
     pin: Option<String>,
     target: Option<String>,
+    enable_apps: bool,
+    isolate_apps: bool,
 }
 
 fn parse_args(args: &[String]) -> Result<Args, i32> {
     let mut server = DEFAULT_SERVER.to_string();
     let mut pin = None;
     let mut target = None;
+    let mut enable_apps = false;
+    let mut isolate_apps = false;
     let mut it = args.iter().peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -61,6 +65,8 @@ fn parse_args(args: &[String]) -> Result<Args, i32> {
                     }
                 }
             }
+            "--enable-apps" => enable_apps = true,
+            "--isolate-apps" => isolate_apps = true,
             s if s.starts_with('-') => {
                 eprintln!("unknown arg: {s}\n{}", usage());
                 return Err(2);
@@ -72,6 +78,8 @@ fn parse_args(args: &[String]) -> Result<Args, i32> {
         server,
         pin,
         target,
+        enable_apps,
+        isolate_apps,
     })
 }
 
@@ -190,7 +198,12 @@ fn centered_popup(area: ratatui::layout::Rect, width: u16, height: u16) -> ratat
     )
 }
 
-fn run(server: String, pin: Option<String>, target: Option<String>) -> io::Result<()> {
+fn run(
+    server: String,
+    pin: Option<String>,
+    target: Option<String>,
+    runner: Option<Box<dyn nexus_webvm::AppRunner>>,
+) -> io::Result<()> {
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen)?;
@@ -199,6 +212,9 @@ fn run(server: String, pin: Option<String>, target: Option<String>) -> io::Resul
 
     let mut state =
         TuiState::new(server, pin).with_cache(nexus_browser::OfflineCache::open_default());
+    if let Some(runner) = runner {
+        state = state.with_app_runner(runner);
+    }
     state.load_history();
     if let Some(t) = target {
         state.open(&t);
@@ -243,11 +259,32 @@ fn run(server: String, pin: Option<String>, target: Option<String>) -> io::Resul
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Hidden mode: this binary doubling as the isolated webvm worker.
+    if args.first().is_some_and(|a| a == "--webvm-worker") {
+        nexus_webvm::process::worker_stdio();
+        return;
+    }
     let parsed = match parse_args(&args) {
         Ok(a) => a,
         Err(code) => std::process::exit(code),
     };
-    if let Err(e) = run(parsed.server, parsed.pin, parsed.target) {
+    let runner: Option<Box<dyn nexus_webvm::AppRunner>> = if parsed.isolate_apps {
+        match nexus_webvm::process::WorkerSpec::current_exe_worker() {
+            Ok(spec) => Some(Box::new(nexus_webvm::process::ProcessBackend::local(spec))),
+            Err(e) => {
+                eprintln!("nexus-tui: isolated worker unavailable: {e}");
+                std::process::exit(2);
+            }
+        }
+    } else if parsed.enable_apps {
+        Some(Box::new(nexus_webvm::InterpreterBackend::new(
+            nexus_webvm::Policy::local_apps(),
+            nexus_webvm::Limits::default(),
+        )))
+    } else {
+        None
+    };
+    if let Err(e) = run(parsed.server, parsed.pin, parsed.target, runner) {
         let _ = disable_raw_mode();
         eprintln!("nexus-tui: {e}");
         std::process::exit(1);
