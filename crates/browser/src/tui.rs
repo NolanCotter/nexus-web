@@ -80,8 +80,7 @@ impl TuiState {
 
     /// Open `target`, resetting scroll; failures become status text and
     /// leave the current page (and history) untouched. Transport failures
-    /// (nothing listening) read as `offline:` since the TUI fetches fresh
-    /// only — no cache is plumbed in (out of scope).
+    /// after cache plumbing read as `offline:` statuses from the session.
     pub fn open(&mut self, target: &str) {
         match self.session.open(target) {
             Ok(()) => {
