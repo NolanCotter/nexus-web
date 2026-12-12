@@ -536,8 +536,10 @@ dependencies = [
  "blake3",
  "hex",
  "nexus-content",
+ "nexus-identity",
  "nexus-protocol",
  "nexus-transport",
+ "serde_json",
  "thiserror",
 ]
 

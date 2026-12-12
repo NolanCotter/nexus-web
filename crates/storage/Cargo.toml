@@ -20,6 +20,9 @@ thiserror = "1"
 nexus-content = { path = "../content" }
 nexus-protocol = { path = "../protocol" }
 nexus-transport = { path = "../transport" }
+# M7 replication spike harness (spike branch only, never merged to main).
+nexus-identity = { path = "../identity" }
+serde_json = "1"
 
 [lints]
 workspace = true
