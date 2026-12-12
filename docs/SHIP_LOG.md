@@ -67,6 +67,9 @@ Legitimate engineering increments only. One line per coherent change.
 - Next: WASM engine decision (ADR-0001 §4.3 open question — interpreter
   is the v1 answer; a WASM engine would run inside the same worker);
   M7 replication/offline. DHT stays NO-GO per #46.
+  - [x] M7 spike ADR (`docs/decisions/011-replication-protocol-spike.md`):
+    hypotheses H1–H4 + gates G1–G5 defined before any protocol design;
+    spike itself not yet run.
 
 ## Notes (wave 2, 2026-09-17)
 - `cargo test --workspace`: 141+ passed, 0 failed. `cargo fmt --check`: clean.

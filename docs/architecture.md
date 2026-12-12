@@ -58,7 +58,8 @@ M2 website (done: example site + renderer) -> M3 signatures wired into fetch ->
 M4 distributed resolution prototype -> M5 browser TUI/cache/history ->
 M6 WebVM exec (done: safe interpreter + process-isolated worker backend;
 WASM engine remains an open decision per ADR-0001 §4.3) ->
-M7 replication/offline -> M8 public experiment.
+M7 replication/offline (spike ADR-011: measurement gates before any protocol;
+NXPACK1 pack primitive already implemented per ADR-008) -> M8 public experiment.
 
 See `docs/decisions/` for ADRs and `docs/SHIP_LOG.md` for the log.
 Subagent survey synthesis (naming/protocol/content/identity/DHT/browser/page/sandbox/offline/storage/security/Rust/Nix/OSS) informed these choices; detailed per-topic proposals are summarized in ADR context sections.
